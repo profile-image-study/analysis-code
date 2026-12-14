@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+
+REPO_ROOT="$(cd .. && pwd)"
+ROOT_GIVEN="${PROJECT_ROOT:-}"
+export PROJECT_ROOT="${PROJECT_ROOT:-$REPO_ROOT}"
+DATA_DIR="$PROJECT_ROOT/data"
+RESULTS_DIR="$PROJECT_ROOT/results"
+export MPLBACKEND=Agg PYTHONHASHSEED=0
+
+# 1. packages: install any missing ones into the active Python environment
+PYTHON="${PYTHON:-python3}"
+"$PYTHON" -c 'import sys; sys.exit(sys.version_info < (3, 11))' \
+    || { echo "Python 3.11 or newer is required ($PYTHON)" >&2; exit 1; }
+if ! "$PYTHON" -c "import numpy, pandas, scipy, statsmodels, sklearn, skimage, cv2, matplotlib, PIL, nbconvert, ipykernel" 2>/dev/null; then
+    echo "Installing environment/requirements.txt into $("$PYTHON" -c 'import sys; print(sys.prefix)')"
+    "$PYTHON" -m pip install --quiet --disable-pip-version-check -r "$REPO_ROOT/environment/requirements.txt"
+fi
+
+# 2. inputs: regenerate the synthetic data if missing (only for the repository's own data/)
+if [ ! -f "$DATA_DIR/participants.csv" ] && [ -z "$ROOT_GIVEN" ]; then
+    "$PYTHON" make_synthetic_data.py
+fi
+for f in participants.csv image_coding.csv images; do
+    [ -e "$DATA_DIR/$f" ] || { echo "Missing input: $DATA_DIR/$f" >&2; exit 1; }
+done
+
+mkdir -p "$RESULTS_DIR"/{notebook,logs}
+{ "$PYTHON" --version; "$PYTHON" -m pip freeze; } > "$RESULTS_DIR/logs/environment.txt"
+
+# 3. execute the notebook with a kernel bound to this Python, then render HTML
+KDIR="$(mktemp -d)"
+trap 'rm -rf "$KDIR"' EXIT
+"$PYTHON" -m ipykernel install --prefix "$KDIR" --name profile-image-analysis >/dev/null 2>&1
+export JUPYTER_PATH="$KDIR/share/jupyter"
+"$PYTHON" -m jupyter nbconvert --to notebook --execute analysis.ipynb \
+    --output analysis_executed.ipynb --output-dir "$RESULTS_DIR/notebook" \
+    --ExecutePreprocessor.timeout=-1 --ExecutePreprocessor.kernel_name=profile-image-analysis \
+    2>&1 | tee "$RESULTS_DIR/logs/notebook_run.log"
+"$PYTHON" -m jupyter nbconvert --to html "$RESULTS_DIR/notebook/analysis_executed.ipynb" \
+    --output-dir "$RESULTS_DIR/notebook" 2>&1 | tee -a "$RESULTS_DIR/logs/notebook_run.log"
+
+# 4. check the expected outputs
+missing=0
+for f in notebook/analysis_executed.html tables/analytic_sample.csv tables/pixel_features.csv \
+         tables/table1_sample_characteristics.csv tables/table2_confirmatory_tests.csv \
+         tables/tableS1_prevalence_by_level.csv tables/tableS2_face_state_by_level.csv \
+         tables/tableS3_H2_model.csv tables/tableS4_pixel_statistics.csv tables/tableS5_severity.csv \
+         tables/tableS6_band_means.csv tables/tableS7_checks.csv tables/tableS8_S9_subject_types.csv \
+         tables/tableS10_face_states.csv tables/tableS11_rater_agreement.csv tables/tableS12_embeddings.csv \
+         tables/tableS13_mutual_adjustment.csv tables/values_quoted_in_text.csv \
+         figures/fig1_pictograms/preview.png; do
+    [ -f "$RESULTS_DIR/$f" ] || { echo "Missing output: $f" >&2; missing=1; }
+done
+for fig in figS1_severity_bands fig2_figural_presence fig3_face_visibility \
+           fig4_edge_density fig5_severity_gradient; do
+    [ -f "$RESULTS_DIR/figures/$fig.png" ] || { echo "Missing output: figures/$fig.png" >&2; missing=1; }
+done
+[ "$missing" -eq 0 ] || exit 1
+echo "Done. Results are in $RESULTS_DIR"

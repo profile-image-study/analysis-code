@@ -1,0 +1,5 @@
+# Only to recompute the cached model outputs (notebook sections 4 and 8). mlx-vlm installs on Apple silicon only.
+-r requirements.txt
+torch==2.13.0
+transformers==5.16.1
+mlx-vlm==0.6.17; sys_platform == "darwin" and platform_machine == "arm64"
